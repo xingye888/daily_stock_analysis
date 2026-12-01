@@ -7,8 +7,10 @@ import os
 import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
+from urllib.parse import parse_qs, urlparse
 
 from src.learning_brief.brief import (
+    _fetch_sse_trade_amt,
     accept_official_article,
     amount_from_unit_header,
     labeled_sheet_amount,
@@ -16,7 +18,6 @@ from src.learning_brief.brief import (
     parse_sina_board,
     parse_sse_stock_trade_amt,
     assess_completeness,
-    classify_headline,
     collect_market,
     concept_for_date,
     concept_persistence,
@@ -28,7 +29,6 @@ from src.learning_brief.brief import (
     merge_index_quotes,
     parse_eastmoney_margin,
     parse_etf_page,
-    parse_kuaixun,
     parse_limit_pool,
     parse_pbc_article,
     parse_pbc_links,
@@ -87,17 +87,36 @@ class LearningBriefParseTests(unittest.TestCase):
     def test_sse_margin_keeps_raw_rzye(self):
         parsed = parse_sse_margin({"pageHelp": {"data": [{"opDate": "20261106", "rzye": "1168836509671", "rzmre": "10"}]}})
         self.assertEqual(parsed["rzye"], 1168836509671)
+        self.assertEqual(parsed["date"], "2026-11-06")
 
     def test_incomplete_etf_page_is_not_complete(self):
         parsed = parse_etf_page({"pageHelp": {"total": 3, "data": [{"STAT_DATE": "2026-11-06", "TOT_VOL": "1"}]}})
         self.assertFalse(parsed["complete"])
         self.assertEqual(parsed["sum_raw"], 1)
 
-    def test_keyword_classification_and_kuaixun_parser(self):
-        self.assertEqual(classify_headline("国常会要求完善资本市场稳市机制"), ["宏观", "政策"])
-        self.assertEqual(classify_headline("埃及发生列车脱轨事故"), [])
-        rows = parse_kuaixun('var ajaxResult={"LivesList":[{"title":"央行开展MLF操作","showtime":"2026-11-08 09:00:00","url_w":"https://example.com/a"}]};')
-        self.assertEqual(rows[0]["source"], "东方财富快讯")
+    def test_limit_pool_requires_a_returned_date(self):
+        self.assertFalse(limit_pool_date_ok("", "20261106"))
+        self.assertTrue(limit_pool_date_ok("", ""))
+
+    def test_sse_turnover_rejects_zero_and_mismatched_dates(self):
+        def zero_get(url, headers, timeout):
+            day = parse_qs(urlparse(url).query)["SEARCH_DATE"][0]
+            return json.dumps(
+                {"result": [{"PRODUCT_CODE": "17", "TRADE_AMT": "0.00", "TRADE_DATE": day.replace("-", "")}]}
+            ).encode()
+
+        self.assertIsNone(_fetch_sse_trade_amt(zero_get, "2026-11-06"))
+
+        def mismatch_then_match(url, headers, timeout):
+            day = parse_qs(urlparse(url).query)["SEARCH_DATE"][0]
+            returned = "20261105" if day == "2026-11-06" else day.replace("-", "")
+            return json.dumps(
+                {"result": [{"PRODUCT_CODE": "17", "TRADE_AMT": "8882.1", "TRADE_DATE": returned}]}
+            ).encode()
+
+        parsed = _fetch_sse_trade_amt(mismatch_then_match, "2026-11-06")
+        self.assertEqual(parsed["date"], "2026-11-05")
+        self.assertEqual(parsed["searched_date"], "2026-11-05")
 
     def test_eastmoney_margin_does_not_invent_zero(self):
         self.assertIsNone(parse_eastmoney_margin({"result": {"data": []}}))
@@ -338,7 +357,9 @@ class LearningBriefRenderTests(unittest.TestCase):
         self.assertIsNone(amount_from_unit_header("融券单位：股", "1090179947092", "融资余额"))
         rows = [["证券类别", "成交金额(元)"], ["股票", "200,000,000"], ["ETF", "50,000,000"]]
         self.assertEqual(labeled_sheet_amount(rows, "股票", "成交金额")["yi"], 2)
-        self.assertIsNone(parse_sse_stock_trade_amt({"result": [{"PRODUCT_CODE": "17", "TRADE_AMT": "7732.82", "TRADE_DATE": "20261106"}]}).get("yi"))
+        trade = parse_sse_stock_trade_amt({"result": [{"PRODUCT_CODE": "17", "TRADE_AMT": "7732.82", "TRADE_DATE": "20261106"}]})
+        self.assertIsNone(trade.get("yi"))
+        self.assertEqual(trade["date"], "2026-11-06")
         board = parse_sina_board('var x = {"a":"hangye_ZA01,农业,15,8.7,0.05,0.67,1,2"};')
         self.assertEqual(board[0]["name"], "农业")
         text = render_brief(

@@ -80,12 +80,6 @@ SSE_MARGIN_URL = "https://query.sse.com.cn/marketdata/tradedata/queryMargin.do"
 SZSE_MARGIN_URL = "https://www.szse.cn/api/report/ShowReport/data"
 EM_MARGIN_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 SSE_ETF_URL = "https://query.sse.com.cn/commonQuery.do"
-HEADLINE_RULES = (
-    ("宏观", ("国务院", "国常会", "央行", "人民银行", "统计局", "GDP", "CPI", "PMI", "降准", "降息", "财政", "MLF", "LPR")),
-    ("政策", ("证监会", "交易所", "监管", "稳市", "印花税", "国务院", "国常会")),
-    ("行业", ("行业", "板块", "工信部", "发改委", "新能源", "半导体", "银行", "地产", "消费")),
-    ("业绩", ("业绩", "净利", "净利润", "财报", "预告", "快报", "营收")),
-)
 
 KEY_NAMES = (
     "GEMINI_API_KEY",
@@ -129,6 +123,22 @@ def _decimal(value: float, digits: int = 2) -> str:
 
 def _signed(value: float, digits: int = 2) -> str:
     return f"{value:+.{digits}f}"
+
+
+def _normalize_date(value: Any) -> str:
+    """Render a date as YYYY-MM-DD; leave values without 8 digits untouched."""
+    raw = str(value or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) >= 8:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return raw
+
+
+def _is_zero_number(value: Any) -> bool:
+    try:
+        return float(str(value).replace(",", "").strip()) == 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _maybe_decompress(raw: bytes, content_encoding: str = "") -> bytes:
@@ -266,7 +276,7 @@ def parse_sse_margin(payload: Mapping[str, Any]) -> dict[str, Any] | None:
             continue
         parsed.append(
             {
-                "date": str(row.get("opDate") or ""),
+                "date": _normalize_date(row.get("opDate")),
                 "rzye": int(float(row["rzye"])),
                 "rzmre": int(float(row["rzmre"])) if row.get("rzmre") not in (None, "") else None,
             }
@@ -309,7 +319,7 @@ def parse_eastmoney_margin(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     if row.get("FIN_BALANCE") in (None, ""):
         return None
     return {
-        "date": str(row.get("STATISTICS_DATE") or "")[:10],
+        "date": _normalize_date(row.get("STATISTICS_DATE")),
         "fin_balance": float(row["FIN_BALANCE"]),
         "fin_buy": float(row["FIN_BUY_AMT"]) if row.get("FIN_BUY_AMT") not in (None, "") else None,
     }
@@ -345,50 +355,6 @@ def parse_board_rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             continue
         rows.append({"name": str(row["f14"]), "change_pct": float(row["f3"])})
     return rows
-
-
-def parse_kuaixun(text: str) -> list[dict[str, str]]:
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        return []
-    payload = json.loads(text[start : end + 1])
-    items = []
-    for row in payload.get("LivesList") or []:
-        title = str(row.get("title") or "").strip()
-        if not title:
-            continue
-        items.append(
-            {
-                "title": title,
-                "time": str(row.get("showtime") or ""),
-                "url": str(row.get("url_w") or ""),
-                "source": "东方财富快讯",
-            }
-        )
-    return items
-
-
-def parse_em_column(payload: Mapping[str, Any]) -> list[dict[str, str]]:
-    items = []
-    for row in ((payload.get("data") or {}).get("list")) or []:
-        title = str(row.get("title") or "").strip()
-        if not title:
-            continue
-        items.append(
-            {
-                "title": title,
-                "time": str(row.get("showTime") or ""),
-                "url": str(row.get("url") or ""),
-                "source": str(row.get("mediaName") or "东方财富栏目353"),
-            }
-        )
-    return items
-
-
-def classify_headline(title: str) -> list[str]:
-    labels = [label for label, words in HEADLINE_RULES if any(word in title for word in words)]
-    return labels
 
 
 PBC_INDEX_URL = "http://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html"
@@ -593,7 +559,7 @@ def parse_sina_board(text: str) -> list[dict[str, Any]]:
 def parse_sse_stock_trade_amt(payload: Mapping[str, Any]) -> dict[str, str] | None:
     for row in payload.get("result") or []:
         if str(row.get("PRODUCT_CODE") or "") == "17" and row.get("TRADE_AMT") not in (None, ""):
-            return {"date": str(row.get("TRADE_DATE") or ""), "trade_amt": str(row.get("TRADE_AMT"))}
+            return {"date": _normalize_date(row.get("TRADE_DATE")), "trade_amt": str(row.get("TRADE_AMT"))}
     return None
 
 
@@ -785,9 +751,9 @@ def _fetch_sina_board(http_get: HttpGet, board_type: str) -> dict[str, Any]:
 
 
 def limit_pool_date_ok(returned: str, requested: str) -> bool:
-    if requested and returned and returned != requested:
-        return False
-    return True
+    if not requested:
+        return True
+    return returned == requested
 
 
 def _board_has_movement(rows: list[dict[str, Any]]) -> bool:
@@ -894,7 +860,7 @@ def _fetch_sse_trade_amt(http_get: HttpGet, session_date: str) -> dict[str, str]
         }
         url = SSE_DEAL_URL + "?" + urllib.parse.urlencode(params)
         parsed = parse_sse_stock_trade_amt(_get_json(http_get, url, _headers("https://www.sse.com.cn/")))
-        if parsed and parsed.get("trade_amt") not in (None, "", "0", "0.0"):
+        if parsed and not _is_zero_number(parsed.get("trade_amt")) and parsed.get("date") == day:
             parsed["searched_date"] = day
             return parsed
     return None
@@ -917,7 +883,7 @@ def _fetch_pool(http_get: HttpGet, url: str, session_date: str) -> dict[str, Any
             "industries": [],
             "error": f"返回日期 {returned} 与行情日 {requested} 不一致",
         }
-    parsed["status"] = "ok" if parsed["qdate"] or parsed["count"] else "missing"
+    parsed["status"] = "ok" if parsed["qdate"] else "missing"
     return parsed
 
 
@@ -1286,7 +1252,7 @@ def render_brief(payload: Mapping[str, Any]) -> str:
             lines.append(f"{index}. {item.get('source')}，发布时间 {item.get('published') or '未知'}：{item.get('title')}")
             lines.append(f"   链接：{item.get('url')}")
             body = str(item.get("text") or "")
-            excerpt = body[:180] + ("……（其余正文见 latest.evidence.md）" if len(body) > 180 else "")
+            excerpt = body[:180] + ("……（正文已截断）" if len(body) > 180 else "")
             lines.append(f"   正文摘录：{excerpt}")
             lines.append("")
     else:
