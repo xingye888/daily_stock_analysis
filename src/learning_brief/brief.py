@@ -1289,9 +1289,9 @@ def render_brief(payload: Mapping[str, Any]) -> str:
         ]
     )
     presence = data.get("key_presence") or {}
-    configured = [name for name, present in presence.items() if present]
-    if configured:
-        lines.append("- 环境中有非空凭证变量。本程序没有读取变量值，也没有用它们发起调用：" + "、".join(configured) + "。")
+    configured_count = sum(1 for present in presence.values() if present)
+    if configured_count:
+        lines.append(f"- 环境中有 {configured_count} 个非空凭证变量。本程序没有读取变量值，也没有用它们发起调用。")
     else:
         lines.append("- 检查过的 LLM、行情令牌和通知凭证变量都是空的。")
     lesson = data.get("lesson") or {}

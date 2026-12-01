@@ -141,6 +141,17 @@ class LearningBriefRenderTests(unittest.TestCase):
         self.assertNotIn("卖出", text)
         self.assertTrue(concept_for_date(datetime(2026, 11, 8, tzinfo=BJ))["title"])
 
+    def test_configured_credentials_count_without_names(self):
+        payload = collect_market(
+            http_get=lambda url, headers, timeout: b"{}",
+            now=datetime(2026, 11, 8, 21, 0, tzinfo=BJ),
+            env={"GEMINI_API_KEY": "secret-a", "TUSHARE_TOKEN": "secret-b"},
+        )
+        text = render_brief(payload)
+        self.assertIn("2 个非空凭证变量", text)
+        self.assertNotIn("GEMINI_API_KEY", text)
+        self.assertNotIn("TUSHARE_TOKEN", text)
+
     def test_szse_formula_unit_is_not_applied_to_the_cell(self):
         payload = {
             "generated_at": "2026-11-08 21:00:00",
